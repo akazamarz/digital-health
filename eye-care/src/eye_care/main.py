@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+import argparse
 import os
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from eye_care import lock, sound
 from eye_care.logging_config import setup_logging
 from eye_care.scheduler import BREAK_SECONDS, CHUNK_SLEEP_SECONDS, next_trigger, seconds_until
 
+_debug_mode = False
+
 
 def _debug_intervals() -> bool:
-    return os.environ.get("EYE_CARE_DEBUG", "").strip() in {"1", "true", "yes"}
+    return _debug_mode
 
 
 def _next_trigger(now: datetime) -> datetime:
@@ -22,8 +25,6 @@ def _next_trigger(now: datetime) -> datetime:
     # Debug: fire at the start of every minute.
     candidate = now.replace(second=0, microsecond=0)
     if candidate <= now:
-        from datetime import timedelta
-
         candidate += timedelta(minutes=1)
     return candidate
 
@@ -62,7 +63,22 @@ def run() -> None:
         sound.play_look_back(logger)
 
 
+def _parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Eye Care 20-20-20 background reminder")
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="Fire reminders every minute instead of every 20 (for testing)",
+    )
+    return parser.parse_args()
+
+
 def main() -> None:
+    global _debug_mode
+
+    args = _parse_args()
+    env_debug = os.environ.get("EYE_CARE_DEBUG", "").strip().lower() in {"1", "true", "yes"}
+    _debug_mode = args.debug or env_debug
     run()
 
 

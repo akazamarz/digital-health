@@ -54,4 +54,15 @@ def release() -> None:
 
 def exit_if_locked() -> None:
     if not acquire():
+        path = lock_path()
+        pid = "unknown"
+        try:
+            pid = path.read_text(encoding="utf-8").strip() or "unknown"
+        except OSError:
+            pass
+        print(
+            f"EyeCare is already running (pid {pid}). "
+            f"Stop it first with .\\scripts\\stop.ps1 or Task Manager.",
+            file=sys.stderr,
+        )
         sys.exit(0)

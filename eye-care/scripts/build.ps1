@@ -5,7 +5,6 @@ $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
 
 $VenvPython = Join-Path $Root ".venv\Scripts\python.exe"
-$GenerateSounds = Join-Path $Root "scripts\generate_sounds.py"
 $Spec = Join-Path $Root "build\eye-care.spec"
 
 if (-not (Test-Path $VenvPython)) {
@@ -15,7 +14,11 @@ if (-not (Test-Path $VenvPython)) {
 & $VenvPython -m pip install --upgrade pip
 & $VenvPython -m pip install -r requirements-dev.txt
 
-& $VenvPython $GenerateSounds
+$LookAway = Join-Path $Root "assets\sounds\look_away.wav"
+$LookBack = Join-Path $Root "assets\sounds\look_back.wav"
+if (-not (Test-Path $LookAway)) { throw "Missing sound: $LookAway — add your WAV files before building." }
+if (-not (Test-Path $LookBack)) { throw "Missing sound: $LookBack — add your WAV files before building." }
+
 & $VenvPython -m PyInstaller $Spec --noconfirm --clean
 
 $Exe = Join-Path $Root "dist\EyeCare.exe"
