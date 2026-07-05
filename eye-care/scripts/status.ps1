@@ -26,6 +26,54 @@ function Write-StatusLine([string]$Label, [bool]$Ok, [string]$Detail) {
     Write-Host ("  {0,-14} [{1}] {2}" -f $Label, $state, $Detail) -ForegroundColor $color
 }
 
+function Get-EyeCareProcessInfo {
+    $eyeCareProcs = @(Get-CimInstance Win32_Process -Filter "Name = 'EyeCare.exe'")
+    $pythonProcs = @(Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" |
+        Where-Object { $_.CommandLine -match 'eye_care' })
+
+    if ($pythonProcs.Count -gt 0) {
+        $detail = if ($pythonProcs.Count -eq 1) { "1 dev instance (python)" } else { "$($pythonProcs.Count) dev instances (python)" }
+        return @{
+            InstanceCount = $pythonProcs.Count
+            ProcessCount  = $pythonProcs.Count
+            WorkerPid     = $pythonProcs[0].ProcessId
+            Processes     = $pythonProcs
+            Detail        = $detail
+        }
+    }
+
+    if ($eyeCareProcs.Count -eq 0) {
+        return @{
+            InstanceCount = 0
+            ProcessCount  = 0
+            WorkerPid     = $null
+            Processes     = @()
+            Detail        = "No active process"
+        }
+    }
+
+    $eyeCareIds = @($eyeCareProcs | ForEach-Object { $_.ProcessId })
+    $roots = @($eyeCareProcs | Where-Object { $eyeCareIds -notcontains $_.ParentProcessId })
+    $workers = @($eyeCareProcs | Where-Object { $eyeCareIds -contains $_.ParentProcessId })
+    $instanceCount = [Math]::Max(1, $roots.Count)
+
+    if ($eyeCareProcs.Count -gt $instanceCount) {
+        $detail = "$instanceCount instance (PyInstaller: $($eyeCareProcs.Count) processes, bootloader + worker)"
+    } else {
+        $detail = "$instanceCount instance ($($eyeCareProcs.Count) process)"
+    }
+
+    $workerPid = if ($workers.Count -gt 0) { $workers[0].ProcessId } else { $roots[0].ProcessId }
+
+    return @{
+        InstanceCount = $instanceCount
+        ProcessCount  = $eyeCareProcs.Count
+        WorkerPid     = $workerPid
+        Processes     = $eyeCareProcs
+        Detail        = $detail
+    }
+}
+
 Write-Host ""
 Write-Host "EyeCare Status" -ForegroundColor Cyan
 Write-Host "=============="
@@ -34,11 +82,10 @@ $exeInstalled = Test-Path $TargetExe
 $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
 $taskPresent = $null -ne $task
 
-$runningProcs = @()
-$runningProcs += Get-Process -Name "EyeCare" -ErrorAction SilentlyContinue
-$runningProcs += Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" |
-    Where-Object { $_.CommandLine -match 'eye_care|EyeCare\.exe' }
-$runningProcs = $runningProcs | Sort-Object -Property Id -Unique
+$procInfo = Get-EyeCareProcessInfo
+$instanceCount = $procInfo.InstanceCount
+$isRunning = $instanceCount -gt 0
+$healthyInstances = $instanceCount -eq 1
 
 $lockPid = $null
 $lockPidAlive = $false
@@ -49,19 +96,17 @@ if (Test-Path $LockFile) {
         if ($lockPid -match '^\d+$') {
             $lockProc = Get-Process -Id ([int]$lockPid) -ErrorAction SilentlyContinue
             $lockPidAlive = $null -ne $lockProc
-            if ($lockPidAlive) {
-                $runningProcs += $lockProc
-                $runningProcs = $runningProcs | Sort-Object -Property Id -Unique
-            } else {
+            if (-not $lockPidAlive -and $procInfo.WorkerPid -eq [int]$lockPid) {
+                $lockPidAlive = $true
+            }
+            if (-not $lockPidAlive) {
                 $lockStale = $true
             }
         }
     } catch {
-        $lockPidAlive = $true
+        $lockPidAlive = $isRunning
     }
 }
-
-$isRunning = $runningProcs.Count -gt 0
 
 $logExists = Test-Path $LogFile
 $logRecent = $false
@@ -81,7 +126,7 @@ Write-Host ""
 Write-Host "Summary"
 Write-StatusLine "Installed" $exeInstalled $(if ($exeInstalled) { $TargetExe } else { "Run install.ps1" })
 Write-StatusLine "Task" $taskPresent $(if ($taskPresent) { "EyeCare scheduled task present" } else { "Task not registered" })
-Write-StatusLine "Running" $isRunning $(if ($isRunning) { "{0} process(es)" -f $runningProcs.Count } else { "No active process" })
+Write-StatusLine "Running" $healthyInstances $procInfo.Detail
 Write-StatusLine "Log activity" $logRecent $(if ($logExists) { "last write $logAgeText" } else { "no log file yet" })
 
 Write-Host ""
@@ -111,11 +156,15 @@ if ($taskPresent) {
 Write-Host ""
 Write-Host "Process"
 if ($isRunning) {
-    foreach ($proc in $runningProcs) {
-        $name = if ($proc.Name) { $proc.Name } else { $proc.ProcessName }
-        $path = try { $proc.Path } catch { "" }
-        if (-not $path -and $proc.ExecutablePath) { $path = $proc.ExecutablePath }
-        Write-Host "  PID $($proc.Id)  $name  $path"
+    $eyeCareIds = @($procInfo.Processes | ForEach-Object { $_.ProcessId })
+    foreach ($proc in $procInfo.Processes) {
+        $role = if ($eyeCareIds -contains $proc.ParentProcessId) { "worker" }
+                elseif (@($procInfo.Processes | Where-Object { $_.ParentProcessId -eq $proc.ProcessId }).Count -gt 0) { "bootloader" }
+                else { "app" }
+        Write-Host "  PID $($proc.ProcessId)  $($proc.Name)  [$role]"
+    }
+    if ($procInfo.WorkerPid) {
+        Write-Host "  Active worker PID: $($procInfo.WorkerPid)"
     }
 } else {
     Write-Host "  No EyeCare process detected."
