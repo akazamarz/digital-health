@@ -23,6 +23,7 @@ if (-not (Test-Path $TargetExe)) {
 }
 
 Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+& (Join-Path $PSScriptRoot "stop.ps1")
 Start-Sleep -Seconds 2
 Copy-Item -Path $ExePath -Destination $TargetExe -Force
 Start-ScheduledTask -TaskName $TaskName

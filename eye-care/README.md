@@ -57,6 +57,9 @@ From the `eye-care` folder:
 
 # 4. Uninstall when done
 .\scripts\uninstall.ps1
+
+# Check installation / running status anytime
+.\scripts\status.ps1
 ```
 
 To update after rebuilding:

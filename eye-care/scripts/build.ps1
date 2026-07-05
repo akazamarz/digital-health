@@ -16,8 +16,8 @@ if (-not (Test-Path $VenvPython)) {
 
 $LookAway = Join-Path $Root "assets\sounds\look_away.wav"
 $LookBack = Join-Path $Root "assets\sounds\look_back.wav"
-if (-not (Test-Path $LookAway)) { throw "Missing sound: $LookAway — add your WAV files before building." }
-if (-not (Test-Path $LookBack)) { throw "Missing sound: $LookBack — add your WAV files before building." }
+if (-not (Test-Path $LookAway)) { throw "Missing sound: $LookAway - add your WAV files before building." }
+if (-not (Test-Path $LookBack)) { throw "Missing sound: $LookBack - add your WAV files before building." }
 
 & $VenvPython -m PyInstaller $Spec --noconfirm --clean
 

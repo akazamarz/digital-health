@@ -34,7 +34,7 @@ if (-not $Stopped) {
 
 $ExeProcs = Get-Process -Name "EyeCare" -ErrorAction SilentlyContinue
 foreach ($Proc in $ExeProcs) {
-    Stop-Process -Id $Proc.Id -Force
+    Stop-Process -Id $Proc.Id -Force -ErrorAction SilentlyContinue
     Write-Host "Stopped EyeCare.exe (pid $($Proc.Id))." -ForegroundColor Green
     $Stopped = $true
 }
