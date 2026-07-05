@@ -1,0 +1,11 @@
+[Unit]
+Description=Eye Care 20-20-20 reminder
+After=sound.target
+
+[Service]
+ExecStart=%h/.local/bin/eye-care
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,17 @@
+README.md
+pyproject.toml
+src/eye_care/__init__.py
+src/eye_care/__main__.py
+src/eye_care/lock.py
+src/eye_care/logging_config.py
+src/eye_care/main.py
+src/eye_care/paths.py
+src/eye_care/scheduler.py
+src/eye_care/sound.py
+src/eye_care.egg-info/PKG-INFO
+src/eye_care.egg-info/SOURCES.txt
+src/eye_care.egg-info/dependency_links.txt
+src/eye_care.egg-info/requires.txt
+src/eye_care.egg-info/top_level.txt
+tests/test_paths.py
+tests/test_scheduler.py

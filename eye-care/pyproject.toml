@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "eye-care"
+version = "1.0.0"
+description = "20-20-20 rule background reminder"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "playsound3>=0.3.0",
+    "portalocker>=2.8.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pyinstaller>=6.0",
+    "pytest>=8.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
