@@ -1,140 +1,226 @@
-You're right that something is actually broken on that laptop — not just “reboot again.”
+**Important first:** “Setup required” on the Settings page is **not** an install in progress. That badge only means the **status check failed**. SSP does **not** install the loopback adapter just by leaving Settings open. Install only runs when you click **Start Wi‑Fi** (and only if the PC is online).
 
-## What I think is causing it
-
-Upload-only mode needs **two** things:
-
-1. **Hyper-V virtual switch** `LoopbackSwitch` + adapter `vEthernet (LoopbackSwitch)`  
-2. Windows **WinRT network profile** for that adapter (what the app checks as `loopbackReady`)
-
-On your Toshiba:
-
-- **#1 exists** — `install-loopback.ps1` gets far enough to say the switch/adapter is ready  
-- **#2 never appears** — even after reboot, Windows still hasn't registered the connection profile  
-- So setup is **stuck in a loop**: reboot → still `loopbackReady: false` → same error
-
-That's a **Windows networking / Hyper-V / NLA** issue on that machine (common on older Win10 + old Wi‑Fi stack), not UAC and not port 80.
-
-The app's **"Script failed with exit code 1"** is a separate bug — it's hiding the real message when Start Wi‑Fi runs from the service.
+Run these on the **shop laptop**, in **PowerShell as Administrator**.
 
 ---
 
-## Run these diagnostics (Admin PowerShell)
+## 0. Point at the scripts folder
 
 ```powershell
-cd "C:\Program Files\ScanSendPrint\app\scripts"
+$Scripts = @(
+  "C:\Program Files\ScanSendPrint\scripts"
+  "$env:USERPROFILE\Documents\projects\scansendprint\webapps\local\scripts"
+) | Where-Object { Test-Path $_ } | Select-Object -First 1
+
+if (-not $Scripts) { throw "SSP scripts folder not found" }
+Write-Host "Using scripts: $Scripts"
+Set-Location $Scripts
 ```
-
-### 1. Quick app check
-
-```powershell
-.\hotspot-status.ps1
-.\install-loopback.ps1
-```
-
-Note `loopbackReady` and the exact `error`.
-
-### 2. Hyper-V switch exists?
-
-```powershell
-Import-Module Hyper-V -ErrorAction SilentlyContinue
-Get-VMSwitch -Name LoopbackSwitch | Format-List Name, SwitchType, NetAdapterInterfaceDescription
-Get-VMNetworkAdapter -ManagementOS -SwitchName LoopbackSwitch | Format-List Name, SwitchName, Status
-```
-
-**Expect:** switch exists, management OS adapter listed.
-
-### 3. Physical adapter visible to Windows?
-
-```powershell
-Get-NetAdapter -IncludeHidden | Where-Object {
-  $_.Name -like '*Loopback*' -or $_.InterfaceDescription -like '*Hyper-V*'
-} | Format-Table Name, Status, InterfaceDescription, MacAddress -AutoSize
-```
-
-**Expect:** `vEthernet (LoopbackSwitch)` with **Status = Up** (not Disabled / Not Present).
-
-### 4. Does it have an IP? (often missing when profile won't register)
-
-```powershell
-Get-NetIPAddress -InterfaceAlias 'vEthernet (LoopbackSwitch)' -ErrorAction SilentlyContinue |
-  Format-Table InterfaceAlias, IPAddress, PrefixLength
-```
-
-**If empty** — strong sign Windows never finished bringing the adapter up.
-
-### 5. Windows "connection profile" (what SSP checks)
-
-```powershell
-Get-NetConnectionProfile | Format-Table InterfaceAlias, InterfaceIndex, IPv4Connectivity, NetworkCategory
-```
-
-Also list WinRT profile names (what the script actually uses):
-
-```powershell
-Add-Type -AssemblyName System.Runtime.WindowsRuntime
-$null = [Windows.Networking.Connectivity.NetworkInformation, Windows, ContentType=WindowsRuntime]
-[Windows.Networking.Connectivity.NetworkInformation]::GetConnectionProfiles() |
-  ForEach-Object { $_.ProfileName }
-```
-
-**What you're looking for:** `vEthernet (LoopbackSwitch)` in that list.  
-**Your problem:** adapter exists but **this name is missing**.
-
-### 6. Hyper-V + services
-
-```powershell
-Get-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V, Microsoft-Hyper-V-Management-PowerShell |
-  Format-Table FeatureName, State
-
-Get-Service vmms, hns, NlaSvc, SharedAccess, icssvc, WlanSvc |
-  Format-Table Name, Status, StartType
-```
-
-**Expect:** Hyper-V **Enabled**, `vmms` + `NlaSvc` **Running**.
-
-### 7. Can normal mobile hotspot work at all?
-
-```powershell
-Get-NetAdapter | Where-Object Status -eq 'Up' | Format-Table Name, InterfaceDescription, Status
-```
-
-Shop PC must show Wi‑Fi or Ethernet **Up** and connected.
 
 ---
 
-## One repair command to try (still in Admin PowerShell)
+## 1. One-shot diagnostic (run this first)
 
-Sometimes forcing an IP + bouncing NLA registers the profile:
-
-```powershell
-$alias = 'vEthernet (LoopbackSwitch)'
-Enable-NetAdapter -Name $alias -Confirm:$false -ErrorAction SilentlyContinue
-Restart-NetAdapter -Name $alias -Confirm:$false -ErrorAction SilentlyContinue
-New-NetIPAddress -InterfaceAlias $alias -IPAddress 169.254.137.1 -PrefixLength 24 -ErrorAction SilentlyContinue
-Restart-Service NlaSvc -Force -ErrorAction SilentlyContinue
-Start-Sleep -Seconds 5
-.\install-loopback.ps1
-```
-
-If `loopbackReady` is still `false`, try the heavier reset:
+Copy/paste the whole block:
 
 ```powershell
-.\reset-hotspot-stack.ps1
-```
+$Scripts = @(
+  "C:\Program Files\ScanSendPrint\scripts"
+  "$env:USERPROFILE\Documents\projects\scansendprint\webapps\local\scripts"
+) | Where-Object { Test-Path $_ } | Select-Object -First 1
+Set-Location $Scripts
+. ".\hotspot-common.ps1"
+. ".\loopback-kmtest.ps1"
 
-Then reboot once and run `.\install-loopback.ps1` again.
+function Pass($m) { Write-Host "  OK  $m" -ForegroundColor Green }
+function Fail($m) { Write-Host "  FAIL $m" -ForegroundColor Red }
+function Info($m) { Write-Host "  --  $m" -ForegroundColor DarkYellow }
+
+Write-Host "`n=== SSP loopback / hotspot setup diagnostics ===" -ForegroundColor Cyan
+Write-Host "Admin: $(Test-IsAdministrator)"
+Write-Host "Time:  $(Get-Date -Format o)"
+
+# A. Internet (required before loopback auto-install)
+Write-Host "`n[A] Host internet / connection profile"
+try {
+  Import-WinRtAwait
+  $inet = [Windows.Networking.Connectivity.NetworkInformation]::GetInternetConnectionProfile()
+  if ($inet) {
+    $level = $inet.GetNetworkConnectivityLevel().ToString()
+    Pass "Internet connection profile: $($inet.ProfileName) ($level)"
+  } else {
+    Fail "No internet connection profile (connect shop Wi-Fi or Ethernet)"
+  }
+} catch {
+  Fail "WinRT connectivity check failed: $($_.Exception.Message)"
+}
+
+# B. Loopback adapter (KM-TEST)
+Write-Host "`n[B] KM-TEST loopback adapter"
+$inf = Join-Path $env:Windir "INF\netloop.inf"
+if (Test-Path $inf) { Pass "netloop.inf present: $inf" } else { Fail "netloop.inf missing" }
+
+$pnputil = & pnputil.exe /enum-devices /deviceid "*MSLOOP" 2>&1 | Out-String
+if ($pnputil -match "MSLOOP") { Pass "PnP device *MSLOOP registered" } else { Fail "No *MSLOOP device in PnP" }
+
+$adapter = Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue |
+  Where-Object { $_.InterfaceDescription -like "*KM-TEST*" -or $_.InterfaceDescription -like "*Loopback*" } |
+  Where-Object { $_.InterfaceDescription -notlike "*Hyper-V*" }
+if ($adapter) {
+  $adapter | Format-Table Name, Status, InterfaceDescription -AutoSize
+} else {
+  Fail "No loopback network adapter visible"
+}
+
+# C. Windows connection profile named Loopback (what SSP actually needs)
+Write-Host "`n[C] Loopback connection profile (SSP gate)"
+if (Test-UploadOnlyConnectionProfile) {
+  Pass "loopbackReady = true"
+  $p = Get-UploadOnlyConnectionProfile
+  Info "ProfileName: $($p.ProfileName)"
+} else {
+  Fail "loopbackReady = false  <-- this is why UI says Setup required"
+}
+
+# D. What SSP status API would return
+Write-Host "`n[D] hotspot-status.ps1 (upload-only, same as Settings page)"
+$statusJson = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\hotspot-status.ps1" -CustomerInternetSharing False 2>&1
+$status = $statusJson | ConvertFrom-Json
+$status | Select-Object ok, code, error, setupRequired, loopbackReady, requiresReboot, requiresUac, running, state, mode, ssid | Format-List
+
+# E. SSP service + admin API
+Write-Host "`n[E] SSP service / health"
+Get-Service ScanSendPrint -ErrorAction SilentlyContinue | Format-Table Name, Status, StartType -AutoSize
+$port = Get-SspUploadPort
+Info "Configured port: $port"
+foreach ($url in @("http://127.0.0.1/api/health", "http://127.0.0.1:$port/api/health")) {
+  try {
+    $r = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 8
+    Pass "$url -> $($r.StatusCode)"
+  } catch {
+    Fail "$url -> $($_.Exception.Message)"
+  }
+}
+
+try {
+  $hs = Invoke-RestMethod -Uri "http://127.0.0.1/api/hotspot/status" -TimeoutSec 15
+  Write-Host "`n[F] /api/hotspot/status"
+  $hs | Select-Object ok, code, error, setupRequired, loopbackReady, requiresReboot, requiresUac, running, state, mode | Format-List
+} catch {
+  Fail "/api/hotspot/status -> $($_.Exception.Message)"
+}
+
+Write-Host "`n=== Done. Send the full output above. ===" -ForegroundColor Cyan
+```
 
 ---
 
-## If it's still stuck after that
+## 2. Individual commands (if you want to run step by step)
 
-**Workaround (skip Hyper-V entirely):**  
-In SSP Settings → turn **on** **“Let customers browse the internet on this Wi‑Fi”** → Save → **Start Wi‑Fi**.  
-That uses normal hotspot sharing, not LoopbackSwitch.
+### What the UI reads (status only — does not install)
 
-**Likely root cause on this Toshiba:** Windows won't register the Hyper-V loopback **WinRT profile** — hardware/OS limitation, not your config.
+```powershell
+Set-Location "C:\Program Files\ScanSendPrint\scripts"   # or your dev path
+powershell -NoProfile -ExecutionPolicy Bypass -File .\hotspot-status.ps1 -CustomerInternetSharing False
+```
+
+Look at JSON fields:
+
+| Field | Meaning |
+|--------|---------|
+| `loopbackReady: false` | KM-TEST loopback profile not registered → **Setup required** |
+| `error` | Exact blocker message |
+| `code` | e.g. `NO_CONNECTION_PROFILE`, `LOOPBACK_SETUP`, `REBOOT_REQUIRED`, `UAC_DECLINED` |
+| `setupRequired: true` | UI shows orange banner |
+
+### Same check via the running app
+
+```powershell
+Invoke-RestMethod http://127.0.0.1/api/hotspot/status | ConvertTo-Json -Depth 5
+```
+
+### Is the loopback adapter physically there?
+
+```powershell
+pnputil /enum-devices /deviceid "*MSLOOP"
+Get-NetAdapter -IncludeHidden | Where-Object { $_.InterfaceDescription -like "*Loopback*" -or $_.InterfaceDescription -like "*KM-TEST*" } |
+  Format-Table Name, Status, InterfaceDescription
+```
+
+### Does Windows see shop internet? (required before auto-install)
+
+```powershell
+Get-NetConnectionProfile | Format-Table InterfaceAlias, IPv4Connectivity, NetworkCategory
+Test-NetConnection 1.1.1.1 -Count 1
+```
+
+### Was Start Wi‑Fi actually attempted? (this is what installs)
+
+Only after internet works:
+
+```powershell
+# Replace SSID/password with what's in your settings
+powershell -NoProfile -ExecutionPolicy Bypass -File .\start-hotspot.ps1 `
+  -Ssid "Ebucere Print op" -Password "YOUR_WIFI_PASSWORD" -AuthType wpa2 -CustomerInternetSharing False
+```
+
+Watch for JSON: `ok`, `loopbackReady`, `error`, `requiresReboot`, `requiresUac`.
+
+### Manual loopback install (admin only — isolates install from hotspot)
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install-loopback.ps1
+```
+
+Then re-check:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\hotspot-status.ps1 -CustomerInternetSharing False
+```
+
+### Service logs (if Start Wi‑Fi hung for minutes)
+
+```powershell
+Get-ChildItem "C:\ProgramData\ScanSendPrint\logs" -ErrorAction SilentlyContinue |
+  Sort-Object LastWriteTime -Descending | Select-Object -First 5 Name, LastWriteTime, Length
+
+Get-Content "C:\ProgramData\ScanSendPrint\logs\*.log" -Tail 80 -ErrorAction SilentlyContinue
+```
+
+### Leftover elevated install result files
+
+```powershell
+Get-ChildItem $env:TEMP\ssp-elev-*.json -ErrorAction SilentlyContinue |
+  Sort-Object LastWriteTime -Descending | Select-Object -First 3 FullName, LastWriteTime
+
+Get-Content (Get-ChildItem $env:TEMP\ssp-elev-*.json | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
+```
 
 ---
 
-Paste output from **steps 3, 4, and 5** (the WinRT profile name list especially) and we can say exactly which step is failing.
+## 3. How to read the results
+
+| What you see | What it means |
+|--------------|----------------|
+| `NO_CONNECTION_PROFILE` / “Connect Wi‑Fi or Ethernet first” | PC not online → **install never runs** |
+| `loopbackReady: false`, no `*MSLOOP` device | Loopback **not installed** yet |
+| `*MSLOOP` exists but `loopbackReady: false` | Driver there, Windows profile not ready → **reboot** often needed |
+| `loopbackReady: true`, status still `setupRequired` | Different problem (tethering/WinRT) — send full JSON |
+| Start Wi‑Fi runs 1–3 min then fails | Install timed out or UAC blocked (hidden PowerShell) |
+| `requiresUac: true` | Admin prompt declined or service couldn’t elevate |
+
+---
+
+## 4. Code that does the install (for your reference)
+
+| File | What it does |
+|------|----------------|
+| `webapps/local/scripts/loopback-kmtest.ps1` | Installs **Microsoft KM-TEST Loopback Adapter** (`netloop.inf`, `*MSLOOP`) |
+| `webapps/local/scripts/install-loopback.ps1` | Elevated entry point |
+| `webapps/local/scripts/hotspot-common.ps1` | `Ensure-LoopbackForUploadOnly` + `Start-SspHotspot` |
+| `webapps/local/scripts/start-hotspot.ps1` | Called when you click **Start Wi‑Fi** |
+| `webapps/local/scripts/hotspot-status.ps1` | Called when Settings loads → **Setup required** badge |
+
+---
+
+Run **section 1** on the Toshiba laptop and paste the full output here. From that we can tell whether it’s: no internet, UAC blocked, adapter stuck mid-install, or reboot needed — and then we can harden the installer based on the real failure mode.
