@@ -1,0 +1,140 @@
+You're right that something is actually broken on that laptop — not just “reboot again.”
+
+## What I think is causing it
+
+Upload-only mode needs **two** things:
+
+1. **Hyper-V virtual switch** `LoopbackSwitch` + adapter `vEthernet (LoopbackSwitch)`  
+2. Windows **WinRT network profile** for that adapter (what the app checks as `loopbackReady`)
+
+On your Toshiba:
+
+- **#1 exists** — `install-loopback.ps1` gets far enough to say the switch/adapter is ready  
+- **#2 never appears** — even after reboot, Windows still hasn't registered the connection profile  
+- So setup is **stuck in a loop**: reboot → still `loopbackReady: false` → same error
+
+That's a **Windows networking / Hyper-V / NLA** issue on that machine (common on older Win10 + old Wi‑Fi stack), not UAC and not port 80.
+
+The app's **"Script failed with exit code 1"** is a separate bug — it's hiding the real message when Start Wi‑Fi runs from the service.
+
+---
+
+## Run these diagnostics (Admin PowerShell)
+
+```powershell
+cd "C:\Program Files\ScanSendPrint\app\scripts"
+```
+
+### 1. Quick app check
+
+```powershell
+.\hotspot-status.ps1
+.\install-loopback.ps1
+```
+
+Note `loopbackReady` and the exact `error`.
+
+### 2. Hyper-V switch exists?
+
+```powershell
+Import-Module Hyper-V -ErrorAction SilentlyContinue
+Get-VMSwitch -Name LoopbackSwitch | Format-List Name, SwitchType, NetAdapterInterfaceDescription
+Get-VMNetworkAdapter -ManagementOS -SwitchName LoopbackSwitch | Format-List Name, SwitchName, Status
+```
+
+**Expect:** switch exists, management OS adapter listed.
+
+### 3. Physical adapter visible to Windows?
+
+```powershell
+Get-NetAdapter -IncludeHidden | Where-Object {
+  $_.Name -like '*Loopback*' -or $_.InterfaceDescription -like '*Hyper-V*'
+} | Format-Table Name, Status, InterfaceDescription, MacAddress -AutoSize
+```
+
+**Expect:** `vEthernet (LoopbackSwitch)` with **Status = Up** (not Disabled / Not Present).
+
+### 4. Does it have an IP? (often missing when profile won't register)
+
+```powershell
+Get-NetIPAddress -InterfaceAlias 'vEthernet (LoopbackSwitch)' -ErrorAction SilentlyContinue |
+  Format-Table InterfaceAlias, IPAddress, PrefixLength
+```
+
+**If empty** — strong sign Windows never finished bringing the adapter up.
+
+### 5. Windows "connection profile" (what SSP checks)
+
+```powershell
+Get-NetConnectionProfile | Format-Table InterfaceAlias, InterfaceIndex, IPv4Connectivity, NetworkCategory
+```
+
+Also list WinRT profile names (what the script actually uses):
+
+```powershell
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$null = [Windows.Networking.Connectivity.NetworkInformation, Windows, ContentType=WindowsRuntime]
+[Windows.Networking.Connectivity.NetworkInformation]::GetConnectionProfiles() |
+  ForEach-Object { $_.ProfileName }
+```
+
+**What you're looking for:** `vEthernet (LoopbackSwitch)` in that list.  
+**Your problem:** adapter exists but **this name is missing**.
+
+### 6. Hyper-V + services
+
+```powershell
+Get-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V, Microsoft-Hyper-V-Management-PowerShell |
+  Format-Table FeatureName, State
+
+Get-Service vmms, hns, NlaSvc, SharedAccess, icssvc, WlanSvc |
+  Format-Table Name, Status, StartType
+```
+
+**Expect:** Hyper-V **Enabled**, `vmms` + `NlaSvc` **Running**.
+
+### 7. Can normal mobile hotspot work at all?
+
+```powershell
+Get-NetAdapter | Where-Object Status -eq 'Up' | Format-Table Name, InterfaceDescription, Status
+```
+
+Shop PC must show Wi‑Fi or Ethernet **Up** and connected.
+
+---
+
+## One repair command to try (still in Admin PowerShell)
+
+Sometimes forcing an IP + bouncing NLA registers the profile:
+
+```powershell
+$alias = 'vEthernet (LoopbackSwitch)'
+Enable-NetAdapter -Name $alias -Confirm:$false -ErrorAction SilentlyContinue
+Restart-NetAdapter -Name $alias -Confirm:$false -ErrorAction SilentlyContinue
+New-NetIPAddress -InterfaceAlias $alias -IPAddress 169.254.137.1 -PrefixLength 24 -ErrorAction SilentlyContinue
+Restart-Service NlaSvc -Force -ErrorAction SilentlyContinue
+Start-Sleep -Seconds 5
+.\install-loopback.ps1
+```
+
+If `loopbackReady` is still `false`, try the heavier reset:
+
+```powershell
+.\reset-hotspot-stack.ps1
+```
+
+Then reboot once and run `.\install-loopback.ps1` again.
+
+---
+
+## If it's still stuck after that
+
+**Workaround (skip Hyper-V entirely):**  
+In SSP Settings → turn **on** **“Let customers browse the internet on this Wi‑Fi”** → Save → **Start Wi‑Fi**.  
+That uses normal hotspot sharing, not LoopbackSwitch.
+
+**Likely root cause on this Toshiba:** Windows won't register the Hyper-V loopback **WinRT profile** — hardware/OS limitation, not your config.
+
+---
+
+Paste output from **steps 3, 4, and 5** (the WinRT profile name list especially) and we can say exactly which step is failing.
